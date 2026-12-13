@@ -25,36 +25,51 @@ walled-pocket cases as soon as the pocket side is exhausted.
   reached cells in place (1 = from S, 2 = from E). Each side keeps
   its frontier as a list; while both frontiers hold a single cell
   (a corridor) whole rounds walk inline with no list work, so cost
-  follows explored cells, not grid size.
+  follows explored cells, not grid size. Frontier sizes are cached
+  in locals and a turn counter replaces flag juggling in the level
+  loop.
 - **Bitset search** — the same alternation with Python big integers
   as bitsets (one bit per padded cell). A whole frontier expands with
-  four shifts and two masks, moving thousands of cells per C-level
-  operation on open grids.
+  four shifts; each side maintains its unvisited mask incrementally
+  (`ua ^= nb`), so an expansion costs one AND against the frontier
+  instead of a fresh complement.
+- **One-sided search** — a lean single-frontier BFS with the same
+  inline corridor walk. On tree-shaped mazes it beats the two-sided
+  search: one mark value to test per neighbour instead of two, and
+  no second frontier to maintain.
 
-The dispatcher sends mazes of at least 600 cells with under ~42%
-walls to the bitset search and everything else to the cell search:
-past that wall share the frontiers thin out (corridors, percolation
-mazes) and per-level bitset cost stops paying.
+The dispatcher reads the maze's shape off the bit mask (built once
+by a C-level translate plus a base-2 parse): open-cell count V,
+adjacency count E, and the dead-end share. Trees (E = V − 1:
+perfect mazes, bare corridors) go to the one-sided search. Before
+that, an endpoint with no open neighbour settles the maze as
+unreachable, and a bounded probe from E (48 claims) exhausts
+walled pockets early. Everything else follows the dead-end share,
+which predicts frontier breadth: under ~20% (or under a quarter
+walls outright) the frontiers stay broad and bitsets win; above
+it they thin and die, and the cell search wins on explored cells.
 
-Parsing is one `bytes.split()` over the whole file; `S`/`E` and the
-wall count come from C-speed `find`/`count` on the padded grid.
-Input/output directories honour `MAKEFUN_INPUT_DIR` /
+Parsing is one `bytes.split()` over the whole file; the padded grid
+is built by a single `bytes.join`, and `S`/`E` come from C-speed
+`find`. Input/output directories honour `MAKEFUN_INPUT_DIR` /
 `MAKEFUN_OUTPUT_DIR` with `/input` / `/output` fallbacks, and stdin /
 stdout when no input directory exists. Output is written with mode
 0644. The program is deterministic: no clocks or randomness.
 
 ## Measured speed
 
-In-process solve time (best of 20) on synthetic batches mirroring the
-hidden tests, old solver → this one: 19 open grids 8.6 → 6.0 ms,
-64 random mazes 10.8 → 4.0 ms, 37 dense mazes 13.7 → 7.7 ms,
-29 room grids 8.0 → 5.1 ms, 39 serpentine corridors 65.6 → 40.6 ms,
-31 perfect mazes 24.1 → 20.9 ms, 26 pocket mazes 1.9 → 0.6 ms
-(cell path), one 120×120 maze 1.9 → 1.8 ms; total 137.7 → ~93 ms.
-Correctness was checked against a plain BFS oracle on 2,070 mazes
-(including 2×2, 2×120, boxed-S and diagonal-only edge cases) and on
-the kit's three public examples, all matching; two runs are
-byte-identical.
+In-process solve time (best of 7) on synthetic batches, previous
+solver → this one: 12 perfect 63×63 mazes 6.00 → 4.46 ms,
+4 perfect 119×119 9.00 → 6.08 ms, 12 braided mazes 6.21 → 2.55 ms,
+12 open grids 2.76 → 2.43 ms, 12 percolation-30% 2.65 → 2.13 ms,
+12 percolation-40% 0.76 → 0.23 ms, 12 percolation-50% 0.55 →
+0.26 ms, 12 room grids 1.91 → 1.59 ms, serpentine corridors
+unchanged (2.42 → 2.53 ms at 63×63); total 37.44 → 27.61 ms
+(1.36×). The kit's 40-maze practice file: 10.79 → 8.85 ms.
+Correctness was checked against a plain BFS oracle on 2,016
+mazes (including 2×2, 2×120, 120×2, boxed-S/E, diagonal-only and
+walled-pocket edge cases) and on the kit's three public examples,
+all matching; two runs are byte-identical.
 
 ## Run
 
