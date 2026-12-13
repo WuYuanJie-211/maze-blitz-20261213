@@ -1,33 +1,31 @@
 """64-Maze Blitz solver: shortest 4-directional path S -> E per maze.
 
-Strategy
---------
-Two bidirectional breadth-first searches share one idea: expand whole
-levels, always expanding the side whose frontier is currently smaller,
-and take the minimum meeting candidate over the level in which the two
-searches first touch.  Expanding complete levels keeps the first touch
-optimal even when the two sides' depths drift apart, and expanding the
-smaller frontier makes walled-pocket cases finish as soon as the pocket
-side runs out of cells.
+Two bidirectional breadth-first searches share one meeting rule: the
+sides expand one whole level at a time in strict alternation, and the
+first expansion that steps onto a cell the other side has already
+reached ends the search with ``da + db`` (the expanding side's new
+depth plus the other side's current depth).  Strict alternation makes
+that sum exact: had a shorter path existed, the other side's previous
+expansion would already have touched this side.  No distance arrays
+and no stored frontier history are needed, and a side whose frontier
+runs dry proves the maze unreachable, so walled-pocket cases finish
+as soon as the pocket side is exhausted.
 
-* ``solve_cells`` runs the search over a flat, wall-padded bytearray.
-  Visited cells are re-marked in place (1 = reached from S, 2 = reached
-  from E), so the inner loop is four neighbour probes against local
-  variables with no tuple/set/dict work per cell.
+* ``solve_bits`` keeps one bit per padded cell in Python big integers;
+  a whole frontier expands with four shifts and two masks, which
+  moves thousands of cells per C-level operation on open grids.
+* ``solve_cells`` runs the same alternation over a flat, wall-padded
+  bytearray, marking reached cells in place (1 = from S, 2 = from E);
+  it wins where frontiers stay thin (corridors, perfect mazes),
+  because its cost follows the explored cells, not the grid size.
 
-* ``solve_bits`` runs the same search with Python big integers as
-  bitsets: one bit per padded cell, a whole frontier expanded by four
-  shifts and a mask.  On large, mostly-open grids this moves thousands
-  of frontier cells per C-level operation.  Meeting distance on the far
-  side is recovered from the stored per-level frontier bitsets.
-
-The dispatcher picks the bitset search for large mazes whose walls
-cover under 45% of the grid and the cell search otherwise; the bitset
-search converts itself to the cell search mid-run if the frontiers
-stay thin for many levels (a long corridor in disguise).  Input is
-read from the single file in
-/input and answers are written to /output/<id>.out; when /input is
-absent (the listing's free sample check) it falls back to stdin/stdout.
+The dispatcher sends a maze to the bitset search when it is large
+enough for mask building to pay off and its walls cover under half
+the grid.  Input is read from the single file in the input directory
+(``MAKEFUN_INPUT_DIR``, else ``/input``) and answers are written to
+the matching ``.out`` in the output directory (``MAKEFUN_OUTPUT_DIR``,
+else ``/output``); when no input directory exists (the listing's free
+sample check) it falls back to stdin/stdout.
 """
 
 import os
@@ -35,264 +33,376 @@ import sys
 
 # '#' -> '0', everything else ('.', 'S', 'E') -> '1', for bitset masks.
 _TABLE = bytes(48 if i == 35 else 49 for i in range(256))
-_INF = 1 << 30
 
 
-def _cell_search(g, w, qa, qb, ha, hb, ea, eb, da, db, dist_a, dist_b):
-    """Bidirectional BFS loop over a prepared padded grid.
-
-    ``g`` holds 35 for walls, 46 for unvisited open cells, 1/2 for cells
-    reached from S/E.  ``qa[ha:ea]`` and ``qb[hb:eb]`` are the current
-    frontier levels at distances ``da``/``db``; dist arrays give the
-    far-side distance needed for meeting candidates.
-    """
-    apqa = qa.append
-    apqb = qb.append
-    inf = _INF
-    while ha < ea and hb < eb:
-        if ea - ha <= eb - hb:
-            da += 1
-            best = inf
-            for n in qa[ha:ea]:
-                nb = n - w
-                v = g[nb]
-                if v == 46:
-                    g[nb] = 1
-                    dist_a[nb] = da
-                    apqa(nb)
-                elif v == 2:
-                    cand = da + dist_b[nb]
-                    if cand < best:
-                        best = cand
-                nb = n + w
-                v = g[nb]
-                if v == 46:
-                    g[nb] = 1
-                    dist_a[nb] = da
-                    apqa(nb)
-                elif v == 2:
-                    cand = da + dist_b[nb]
-                    if cand < best:
-                        best = cand
-                nb = n - 1
-                v = g[nb]
-                if v == 46:
-                    g[nb] = 1
-                    dist_a[nb] = da
-                    apqa(nb)
-                elif v == 2:
-                    cand = da + dist_b[nb]
-                    if cand < best:
-                        best = cand
-                nb = n + 1
-                v = g[nb]
-                if v == 46:
-                    g[nb] = 1
-                    dist_a[nb] = da
-                    apqa(nb)
-                elif v == 2:
-                    cand = da + dist_b[nb]
-                    if cand < best:
-                        best = cand
-            if best != inf:
-                return best
-            ha = ea
-            ea = len(qa)
-        else:
-            db += 1
-            best = inf
-            for n in qb[hb:eb]:
-                nb = n - w
-                v = g[nb]
-                if v == 46:
-                    g[nb] = 2
-                    dist_b[nb] = db
-                    apqb(nb)
-                elif v == 1:
-                    cand = db + dist_a[nb]
-                    if cand < best:
-                        best = cand
-                nb = n + w
-                v = g[nb]
-                if v == 46:
-                    g[nb] = 2
-                    dist_b[nb] = db
-                    apqb(nb)
-                elif v == 1:
-                    cand = db + dist_a[nb]
-                    if cand < best:
-                        best = cand
-                nb = n - 1
-                v = g[nb]
-                if v == 46:
-                    g[nb] = 2
-                    dist_b[nb] = db
-                    apqb(nb)
-                elif v == 1:
-                    cand = db + dist_a[nb]
-                    if cand < best:
-                        best = cand
-                nb = n + 1
-                v = g[nb]
-                if v == 46:
-                    g[nb] = 2
-                    dist_b[nb] = db
-                    apqb(nb)
-                elif v == 1:
-                    cand = db + dist_a[nb]
-                    if cand < best:
-                        best = cand
-            if best != inf:
-                return best
-            hb = eb
-            eb = len(qb)
-    return -1
-
-
-def _padded(rows, c_count):
+def _padded(rows, r_count, c_count):
     w = c_count + 2
-    wall = b"#" * w
-    parts = [wall]
-    ap = parts.append
+    g = bytearray(b"#" * ((r_count + 2) * w))
+    pos = w + 1
     for row in rows:
-        ap(b"#")
-        ap(row)
-        ap(b"#")
-    ap(wall)
-    return b"".join(parts), w
+        g[pos:pos + c_count] = row
+        pos += w
+    return g, w
 
 
-def solve_cells(rows, r_count, c_count, s_pos, e_pos):
-    """Bidirectional BFS over a flat wall-padded bytearray."""
-    raw, w = _padded(rows, c_count)
-    g = bytearray(raw)
-    n_cells = len(g)
-    si = (s_pos[0] + 1) * w + s_pos[1] + 1
-    ei = (e_pos[0] + 1) * w + e_pos[1] + 1
-    dist_a = [-1] * n_cells
-    dist_b = [-1] * n_cells
-    g[si] = 1
-    g[ei] = 2
-    dist_a[si] = 0
-    dist_b[ei] = 0
-    return _cell_search(g, w, [si], [ei], 0, 0, 1, 1, 0, 0, dist_a, dist_b)
-
-
-def _bits_to_cells(raw, w, levels_a, levels_b, fa, fb, da, db):
-    """Convert bitset search state to cell search state and finish."""
-    g = bytearray(raw)
-    n_cells = len(g)
-    dist_a = [-1] * n_cells
-    dist_b = [-1] * n_cells
-    for lvl, bits in enumerate(levels_a):
-        while bits:
-            lsb = bits & -bits
-            idx = lsb.bit_length() - 1
-            g[idx] = 1
-            dist_a[idx] = lvl
-            bits ^= lsb
-    for lvl, bits in enumerate(levels_b):
-        while bits:
-            lsb = bits & -bits
-            idx = lsb.bit_length() - 1
-            g[idx] = 2
-            dist_b[idx] = lvl
-            bits ^= lsb
-    qa = []
-    while fa:
-        lsb = fa & -fa
-        qa.append(lsb.bit_length() - 1)
-        fa ^= lsb
-    qb = []
-    while fb:
-        lsb = fb & -fb
-        qb.append(lsb.bit_length() - 1)
-        fb ^= lsb
-    return _cell_search(
-        g, w, qa, qb, 0, 0, len(qa), len(qb), da, db, dist_a, dist_b
-    )
-
-
-def solve_bits(rows, r_count, c_count, s_pos, e_pos):
-    """Bidirectional BFS with big-integer bitsets (one bit per cell).
-
-    Bitset levels cost the same however small the frontier is, so a
-    long thin corridor would waste them.  If many levels pass while
-    both frontiers stay tiny relative to the grid, the search state is
-    converted and finished with the cell search instead.
-    """
-    raw, w = _padded(rows, c_count)
-    open_mask = int(raw.translate(_TABLE)[::-1], 2)
-    si = (s_pos[0] + 1) * w + s_pos[1] + 1
-    ei = (e_pos[0] + 1) * w + e_pos[1] + 1
+def solve_bits(g, w, si, ei):
+    """Alternating bidirectional BFS with big-integer bitsets."""
+    open_mask = int(g.translate(_TABLE)[::-1], 2)
     vis_a = 1 << si
     vis_b = 1 << ei
     fa = vis_a
     fb = vis_b
-    levels_a = [fa]
-    levels_b = [fb]
     da = 0
     db = 0
-    thin = max(8, len(raw) // 300)
-    while fa and fb:
-        if fa.bit_count() <= fb.bit_count():
-            nb = ((fa << 1) | (fa >> 1) | (fa << w) | (fa >> w)) & open_mask & ~vis_a
-            da += 1
-            meet = nb & vis_b
-            if meet:
-                for lvl, lb in enumerate(levels_b):
-                    if meet & lb:
-                        return da + lvl
-            vis_a |= nb
-            fa = nb
-            levels_a.append(fa)
+    while True:
+        nb = ((fa << 1) | (fa >> 1) | (fa << w) | (fa >> w)) & open_mask & ~vis_a
+        da += 1
+        if nb & vis_b:
+            return da + db
+        if not nb:
+            return -1
+        vis_a |= nb
+        fa = nb
+        nb = ((fb << 1) | (fb >> 1) | (fb << w) | (fb >> w)) & open_mask & ~vis_b
+        db += 1
+        if nb & vis_a:
+            return da + db
+        if not nb:
+            return -1
+        vis_b |= nb
+        fb = nb
+
+
+def solve_cells(g, w, si, ei):
+    """Alternating bidirectional BFS over a flat wall-padded bytearray.
+
+    Each side keeps its frontier as a list of cells at one depth.
+    ``da``/``db`` are the depths of the frontiers about to expand;
+    stepping onto a cell the other side marked returns
+    ``da + db + 1``.  While both frontiers hold a single cell (a
+    corridor), whole rounds walk inline with no list work; a side
+    that branches or dies hands control back to the level loop.
+    """
+    g[si] = 1
+    g[ei] = 2
+    fa = [si]
+    fb = [ei]
+    da = 0
+    db = 0
+    b_next = False
+    while True:
+        if not b_next:
+            if len(fa) == 1 and len(fb) == 1:
+                ca = fa[0]
+                cb = fb[0]
+                while True:
+                    # Step A from ca (depth da).
+                    m1 = -1
+                    m2 = -1
+                    nb = ca - w
+                    v = g[nb]
+                    if v == 46:
+                        g[nb] = 1
+                        m1 = nb
+                    elif v == 2:
+                        return da + db + 1
+                    nb = ca + w
+                    v = g[nb]
+                    if v == 46:
+                        g[nb] = 1
+                        if m1 < 0:
+                            m1 = nb
+                        else:
+                            m2 = nb
+                    elif v == 2:
+                        return da + db + 1
+                    nb = ca - 1
+                    v = g[nb]
+                    if v == 46:
+                        g[nb] = 1
+                        if m1 < 0:
+                            m1 = nb
+                        elif m2 < 0:
+                            m2 = nb
+                        else:
+                            fa = [m1, m2, nb]
+                            m2 = nb
+                    elif v == 2:
+                        return da + db + 1
+                    nb = ca + 1
+                    v = g[nb]
+                    if v == 46:
+                        g[nb] = 1
+                        if m1 < 0:
+                            m1 = nb
+                        elif m2 < 0:
+                            m2 = nb
+                        elif len(fa) == 1:
+                            fa = [m1, m2, nb]
+                        else:
+                            fa.append(nb)
+                    elif v == 2:
+                        return da + db + 1
+                    if m1 < 0:
+                        return -1
+                    da += 1
+                    if m2 >= 0:
+                        if len(fa) == 1:
+                            fa = [m1, m2]
+                        fb[0] = cb
+                        b_next = True
+                        break
+                    ca = m1
+                    # Step B from cb (depth db).
+                    m1 = -1
+                    m2 = -1
+                    nb = cb - w
+                    v = g[nb]
+                    if v == 46:
+                        g[nb] = 2
+                        m1 = nb
+                    elif v == 1:
+                        return da + db + 1
+                    nb = cb + w
+                    v = g[nb]
+                    if v == 46:
+                        g[nb] = 2
+                        if m1 < 0:
+                            m1 = nb
+                        else:
+                            m2 = nb
+                    elif v == 1:
+                        return da + db + 1
+                    nb = cb - 1
+                    v = g[nb]
+                    if v == 46:
+                        g[nb] = 2
+                        if m1 < 0:
+                            m1 = nb
+                        elif m2 < 0:
+                            m2 = nb
+                        else:
+                            fb = [m1, m2, nb]
+                            m2 = nb
+                    elif v == 1:
+                        return da + db + 1
+                    nb = cb + 1
+                    v = g[nb]
+                    if v == 46:
+                        g[nb] = 2
+                        if m1 < 0:
+                            m1 = nb
+                        elif m2 < 0:
+                            m2 = nb
+                        elif len(fb) == 1:
+                            fb = [m1, m2, nb]
+                        else:
+                            fb.append(nb)
+                    elif v == 1:
+                        return da + db + 1
+                    if m1 < 0:
+                        return -1
+                    db += 1
+                    if m2 >= 0:
+                        if len(fb) == 1:
+                            fb = [m1, m2]
+                        fa[0] = ca
+                        break
+                    cb = m1
+                if b_next:
+                    pass
+                else:
+                    continue
+            else:
+                # Expand A's frontier (depth da) one level.
+                if len(fa) == 1:
+                    n = fa[0]
+                    m1 = -1
+                    m2 = -1
+                    nb = n - w
+                    v = g[nb]
+                    if v == 46:
+                        g[nb] = 1
+                        m1 = nb
+                    elif v == 2:
+                        return da + db + 1
+                    nb = n + w
+                    v = g[nb]
+                    if v == 46:
+                        g[nb] = 1
+                        if m1 < 0:
+                            m1 = nb
+                        else:
+                            m2 = nb
+                    elif v == 2:
+                        return da + db + 1
+                    nb = n - 1
+                    v = g[nb]
+                    if v == 46:
+                        g[nb] = 1
+                        if m1 < 0:
+                            m1 = nb
+                        elif m2 < 0:
+                            m2 = nb
+                        else:
+                            fa.append(nb)
+                    elif v == 2:
+                        return da + db + 1
+                    nb = n + 1
+                    v = g[nb]
+                    if v == 46:
+                        g[nb] = 1
+                        if m1 < 0:
+                            m1 = nb
+                        elif m2 < 0:
+                            m2 = nb
+                        else:
+                            fa.append(nb)
+                    elif v == 2:
+                        return da + db + 1
+                    if m1 < 0:
+                        return -1
+                    fa[0] = m1
+                    if m2 >= 0:
+                        fa.append(m2)
+                else:
+                    nf = []
+                    ap = nf.append
+                    for n in fa:
+                        nb = n - w
+                        v = g[nb]
+                        if v == 46:
+                            g[nb] = 1
+                            ap(nb)
+                        elif v == 2:
+                            return da + db + 1
+                        nb = n + w
+                        v = g[nb]
+                        if v == 46:
+                            g[nb] = 1
+                            ap(nb)
+                        elif v == 2:
+                            return da + db + 1
+                        nb = n - 1
+                        v = g[nb]
+                        if v == 46:
+                            g[nb] = 1
+                            ap(nb)
+                        elif v == 2:
+                            return da + db + 1
+                        nb = n + 1
+                        v = g[nb]
+                        if v == 46:
+                            g[nb] = 1
+                            ap(nb)
+                        elif v == 2:
+                            return da + db + 1
+                    if not nf:
+                        return -1
+                    fa = nf
+                da += 1
+        # Expand B's frontier (depth db) one level.
+        b_next = False
+        if len(fb) == 1:
+            n = fb[0]
+            m1 = -1
+            m2 = -1
+            nb = n - w
+            v = g[nb]
+            if v == 46:
+                g[nb] = 2
+                m1 = nb
+            elif v == 1:
+                return da + db + 1
+            nb = n + w
+            v = g[nb]
+            if v == 46:
+                g[nb] = 2
+                if m1 < 0:
+                    m1 = nb
+                else:
+                    m2 = nb
+            elif v == 1:
+                return da + db + 1
+            nb = n - 1
+            v = g[nb]
+            if v == 46:
+                g[nb] = 2
+                if m1 < 0:
+                    m1 = nb
+                elif m2 < 0:
+                    m2 = nb
+                else:
+                    fb.append(nb)
+            elif v == 1:
+                return da + db + 1
+            nb = n + 1
+            v = g[nb]
+            if v == 46:
+                g[nb] = 2
+                if m1 < 0:
+                    m1 = nb
+                elif m2 < 0:
+                    m2 = nb
+                else:
+                    fb.append(nb)
+            elif v == 1:
+                return da + db + 1
+            if m1 < 0:
+                return -1
+            fb[0] = m1
+            if m2 >= 0:
+                fb.append(m2)
         else:
-            nb = ((fb << 1) | (fb >> 1) | (fb << w) | (fb >> w)) & open_mask & ~vis_b
-            db += 1
-            meet = nb & vis_a
-            if meet:
-                for lvl, la in enumerate(levels_a):
-                    if meet & la:
-                        return db + lvl
-            vis_b |= nb
-            fb = nb
-            levels_b.append(fb)
-        if (
-            da + db >= 120
-            and fa
-            and fb
-            and fa.bit_count() + fb.bit_count() <= thin
-        ):
-            return _bits_to_cells(raw, w, levels_a, levels_b, fa, fb, da, db)
-    return -1
+            nf = []
+            ap = nf.append
+            for n in fb:
+                nb = n - w
+                v = g[nb]
+                if v == 46:
+                    g[nb] = 2
+                    ap(nb)
+                elif v == 1:
+                    return da + db + 1
+                nb = n + w
+                v = g[nb]
+                if v == 46:
+                    g[nb] = 2
+                    ap(nb)
+                elif v == 1:
+                    return da + db + 1
+                nb = n - 1
+                v = g[nb]
+                if v == 46:
+                    g[nb] = 2
+                    ap(nb)
+                elif v == 1:
+                    return da + db + 1
+                nb = n + 1
+                v = g[nb]
+                if v == 46:
+                    g[nb] = 2
+                    ap(nb)
+                elif v == 1:
+                    return da + db + 1
+            if not nf:
+                return -1
+            fb = nf
+        db += 1
 
 
 def solve_maze(rows, r_count, c_count):
-    s_pos = None
-    e_pos = None
-    for i, row in enumerate(rows):
-        if s_pos is None:
-            p = row.find(83)  # 'S'
-            if p >= 0:
-                s_pos = (i, p)
-        if e_pos is None:
-            p = row.find(69)  # 'E'
-            if p >= 0:
-                e_pos = (i, p)
-        if s_pos is not None and e_pos is not None:
-            break
+    g, w = _padded(rows, r_count, c_count)
+    si = g.find(83)  # 'S'
+    ei = g.find(69)  # 'E'
     cells = r_count * c_count
-    if cells >= 3000:
-        walls = 0
-        for row in rows:
-            walls += row.count(35)  # '#'
-        # Bitsets win whenever frontiers run broad, which holds until
-        # walls approach half the grid (one-cell corridors, perfect
-        # mazes); the bitset search also bails out to cells if a maze
-        # under this line still turns into a long thin corridor.
-        if walls * 20 < cells * 9:
-            return solve_bits(rows, r_count, c_count, s_pos, e_pos)
-    return solve_cells(rows, r_count, c_count, s_pos, e_pos)
+    # Inner walls = '#' count minus the padding border (2R + 2C + 4).
+    # Bitsets win while frontiers run broad; past ~42% walls the
+    # frontiers thin out (corridors, percolation mazes) and the cell
+    # search, whose cost follows explored cells, takes over.
+    if cells >= 600 and (g.count(35) - 2 * (r_count + c_count) - 4) * 50 < cells * 21:
+        return solve_bits(g, w, si, ei)
+    return solve_cells(g, w, si, ei)
 
 
 def solve_batch(data):
@@ -314,7 +424,7 @@ def solve_batch(data):
 
 
 def main():
-    in_dir = "/input"
+    in_dir = os.environ.get("MAKEFUN_INPUT_DIR", "/input")
     name = None
     if os.path.isdir(in_dir):
         for entry in sorted(os.listdir(in_dir)):
@@ -325,7 +435,8 @@ def main():
         with open(os.path.join(in_dir, name), "rb") as fh:
             data = fh.read()
         result = solve_batch(data)
-        out_path = os.path.join("/output", name[:-3] + ".out")
+        out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
+        out_path = os.path.join(out_dir, name[:-3] + ".out")
         with open(out_path, "wb") as fh:
             fh.write(result)
         os.chmod(out_path, 0o644)
