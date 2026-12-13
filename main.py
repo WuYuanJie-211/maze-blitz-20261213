@@ -1,4 +1,4 @@
-import os
+import posix
 import sys
 
 _T = bytes.maketrans(b"#.SE", b"0111")
@@ -277,68 +277,76 @@ def _lattice(g, w, si, ei, r_count, c_count):
             nf = []
             ap = nf.append
             for p in fa:
-                nb = p - 2
-                v = g[nb]
-                if v != 1 and g[p - 1] != 35:
+                if g[p - 1] != 35:
+                    nb = p - 2
+                    v = g[nb]
                     if v == 2:
                         return base_a + base_b + 2 * (la + lb + 1)
-                    g[nb] = 1
-                    ap(nb)
-                nb = p + 2
-                v = g[nb]
-                if v != 1 and g[p + 1] != 35:
+                    if v != 1 and v != 35:
+                        g[nb] = 1
+                        ap(nb)
+                if g[p + 1] != 35:
+                    nb = p + 2
+                    v = g[nb]
                     if v == 2:
                         return base_a + base_b + 2 * (la + lb + 1)
-                    g[nb] = 1
-                    ap(nb)
-                nb = p - w2
-                v = g[nb]
-                if v != 1 and g[p - w] != 35:
+                    if v != 1 and v != 35:
+                        g[nb] = 1
+                        ap(nb)
+                if g[p - w] != 35:
+                    nb = p - w2
+                    v = g[nb]
                     if v == 2:
                         return base_a + base_b + 2 * (la + lb + 1)
-                    g[nb] = 1
-                    ap(nb)
-                nb = p + w2
-                v = g[nb]
-                if v != 1 and g[p + w] != 35:
+                    if v != 1 and v != 35:
+                        g[nb] = 1
+                        ap(nb)
+                if g[p + w] != 35:
+                    nb = p + w2
+                    v = g[nb]
                     if v == 2:
                         return base_a + base_b + 2 * (la + lb + 1)
-                    g[nb] = 1
-                    ap(nb)
+                    if v != 1 and v != 35:
+                        g[nb] = 1
+                        ap(nb)
             fa = nf
             la += 1
         else:
             nf = []
             ap = nf.append
             for p in fb:
-                nb = p - 2
-                v = g[nb]
-                if v != 2 and g[p - 1] != 35:
+                if g[p - 1] != 35:
+                    nb = p - 2
+                    v = g[nb]
                     if v == 1:
                         return base_a + base_b + 2 * (la + lb + 1)
-                    g[nb] = 2
-                    ap(nb)
-                nb = p + 2
-                v = g[nb]
-                if v != 2 and g[p + 1] != 35:
+                    if v != 2 and v != 35:
+                        g[nb] = 2
+                        ap(nb)
+                if g[p + 1] != 35:
+                    nb = p + 2
+                    v = g[nb]
                     if v == 1:
                         return base_a + base_b + 2 * (la + lb + 1)
-                    g[nb] = 2
-                    ap(nb)
-                nb = p - w2
-                v = g[nb]
-                if v != 2 and g[p - w] != 35:
+                    if v != 2 and v != 35:
+                        g[nb] = 2
+                        ap(nb)
+                if g[p - w] != 35:
+                    nb = p - w2
+                    v = g[nb]
                     if v == 1:
                         return base_a + base_b + 2 * (la + lb + 1)
-                    g[nb] = 2
-                    ap(nb)
-                nb = p + w2
-                v = g[nb]
-                if v != 2 and g[p + w] != 35:
+                    if v != 2 and v != 35:
+                        g[nb] = 2
+                        ap(nb)
+                if g[p + w] != 35:
+                    nb = p + w2
+                    v = g[nb]
                     if v == 1:
                         return base_a + base_b + 2 * (la + lb + 1)
-                    g[nb] = 2
-                    ap(nb)
+                    if v != 2 and v != 35:
+                        g[nb] = 2
+                        ap(nb)
             fb = nf
             lb += 1
     return -1
@@ -386,27 +394,32 @@ def solve_batch(data):
 
 
 def main():
-    in_dir = os.environ.get("MAKEFUN_INPUT_DIR", "/input")
+    in_dir = posix.environ.get(b"MAKEFUN_INPUT_DIR", b"/input").decode()
     name = None
     try:
-        for entry in os.listdir(in_dir):
+        for entry in posix.listdir(in_dir):
             if entry.endswith(".in"):
                 name = entry
                 break
     except OSError:
         name = None
     if name is not None:
-        with open(os.path.join(in_dir, name), "rb") as fh:
-            data = fh.read()
-        result = solve_batch(data)
-        out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
-        out_path = os.path.join(out_dir, name[:-3] + ".out")
-        fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+        fd = posix.open(in_dir + "/" + name, posix.O_RDONLY)
+        chunks = []
+        while True:
+            chunk = posix.read(fd, 262144)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        posix.close(fd)
+        result = solve_batch(b"".join(chunks))
+        out_dir = posix.environ.get(b"MAKEFUN_OUTPUT_DIR", b"/output").decode()
+        fd = posix.open(out_dir + "/" + name[:-3] + ".out", posix.O_WRONLY | posix.O_CREAT | posix.O_TRUNC, 0o644)
         try:
-            os.write(fd, result)
-            os.fchmod(fd, 0o644)
+            posix.write(fd, result)
+            posix.fchmod(fd, 0o644)
         finally:
-            os.close(fd)
+            posix.close(fd)
     else:
         sys.stdout.buffer.write(solve_batch(sys.stdin.buffer.read()))
 
