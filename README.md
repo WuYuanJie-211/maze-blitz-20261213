@@ -11,65 +11,77 @@ writing `/output/<id>.out`.
 
 ## Approach
 
-Two bidirectional breadth-first searches share one meeting rule: the
-sides expand one whole level at a time in strict alternation, and the
-first expansion that steps onto a cell the other side already reached
-ends the search with the sum of the two depths. Strict alternation
-makes that sum exact — had a shorter path existed, the other side's
-previous expansion would already have touched this side — so neither
-search needs distance arrays or stored frontier history, and a side
-whose frontier runs dry proves the maze unreachable, ending
-walled-pocket cases as soon as the pocket side is exhausted.
+Three exact bidirectional breadth-first searches share one meeting
+rule: the first expansion that steps onto a cell the other side's
+frontier holds ends the search with the sum of the two frontier
+depths. That sum is exact — had the meeting cell been reached by
+the other side at a shallower depth, that side's expansion of the
+shallower level would already have generated this side's frontier
+cell and met then — so no search needs distance arrays, and a side
+whose frontier runs dry proves the maze unreachable.
 
-- **Cell search** — BFS over a flat, wall-padded `bytearray`, marking
-  reached cells in place (1 = from S, 2 = from E). Each side keeps
-  its frontier as a list; while both frontiers hold a single cell
-  (a corridor) whole rounds walk inline with no list work, so cost
-  follows explored cells, not grid size. Frontier sizes are cached
-  in locals and a turn counter replaces flag juggling in the level
-  loop.
-- **Bitset search** — the same alternation with Python big integers
-  as bitsets (one bit per padded cell). A whole frontier expands with
-  four shifts; each side maintains its unvisited mask incrementally
-  (`ua ^= nb`), so an expansion costs one AND against the frontier
-  instead of a fresh complement.
-- **One-sided search** — a lean single-frontier BFS with the same
-  inline corridor walk. On tree-shaped mazes it beats the two-sided
-  search: one mark value to test per neighbour instead of two, and
-  no second frontier to maintain.
+- **Bitset search** — Python big integers as bitsets (one bit per
+  wall-padded cell). A whole frontier expands with four shifts and
+  one AND against the side's unvisited mask, maintained
+  incrementally (`ua ^= nb`). The meeting test is against the other
+  side's frontier only, so no visited masks are kept. This is the
+  fastest engine whenever frontiers run broad: open grids, caves,
+  braided mazes, dense-wall mazes above the percolation threshold,
+  and most small mazes.
+- **Cell search** — BFS over a flat, wall-padded `bytearray`,
+  marking reached cells in place (1 = from S, 2 = from E). Each
+  side keeps its frontier as a list and the smaller frontier
+  expands next; a single-cell frontier walks its corridor inline
+  with no list work, so cost follows explored cells, not grid
+  size. It wins where frontiers stay thin: tree-shaped mazes,
+  serpentine corridors, and fragmented dense-wall mazes.
+- **Lattice search** — when the maze is lattice-structured (every
+  even/even cell a wall, every odd/odd cell open: perfect and
+  lightly braided mazes), the search runs on the lattice graph
+  instead: vertices are the odd/odd cells, edges cross one
+  corridor cell (weight 2 steps), and `S`/`E` on corridor cells
+  enter through their neighbouring vertices at base 1. Halving the
+  vertex count makes it the fastest engine on tree-shaped lattice
+  mazes. The structure check is exact, so non-lattice mazes never
+  take this path.
 
 The dispatcher reads the maze's shape off the bit mask (built once
-by a C-level translate plus a base-2 parse): open-cell count V,
-adjacency count E, and the dead-end share. Trees (E = V − 1:
-perfect mazes, bare corridors) go to the one-sided search. Before
-that, an endpoint with no open neighbour settles the maze as
-unreachable, and a bounded probe from E (48 claims) exhausts
-walled pockets early. Everything else follows the dead-end share,
-which predicts frontier breadth: under ~20% (or under a quarter
-walls outright) the frontiers stay broad and bitsets win; above
-it they thin and die, and the cell search wins on explored cells.
+by a C-level translate plus a base-2 parse): open-cell count V and
+adjacency count E. Tree-like mazes (E below V + V/16) that pass
+the lattice check go to the lattice search; other mazes with
+E below V + V/32 go to the cell search; the rest go to the bitset
+search. The first engine then watches its own frontiers: a bitset
+search whose frontiers are still thin after six rounds hands the
+maze to the cell search, and a cell search whose frontiers grow
+broad hands it to the bitset search, so a misread shape costs a
+few rounds, never the whole search. Mazes under 100 cells skip
+the mask and go straight to the cell search.
 
-Parsing is one `bytes.split()` over the whole file; the padded grid
-is built by a single `bytes.join`, and `S`/`E` come from C-speed
-`find`. Input/output directories honour `MAKEFUN_INPUT_DIR` /
-`MAKEFUN_OUTPUT_DIR` with `/input` / `/output` fallbacks, and stdin /
-stdout when no input directory exists. Output is written with mode
-0644. The program is deterministic: no clocks or randomness.
+Parsing is one `bytes.split()` over the whole file; the padded
+grid is built by a single `bytes.join`, and `S`/`E` come from
+C-speed `find`. Input/output directories honour
+`MAKEFUN_INPUT_DIR` / `MAKEFUN_OUTPUT_DIR` with `/input` /
+`/output` fallbacks, and stdin / stdout when no input file
+exists. Output is written with mode 0644. The program is
+deterministic: no clocks or randomness.
 
 ## Measured speed
 
-In-process solve time (best of 7) on synthetic batches, previous
-solver → this one: 12 perfect 63×63 mazes 6.00 → 4.46 ms,
-4 perfect 119×119 9.00 → 6.08 ms, 12 braided mazes 6.21 → 2.55 ms,
-12 open grids 2.76 → 2.43 ms, 12 percolation-30% 2.65 → 2.13 ms,
-12 percolation-40% 0.76 → 0.23 ms, 12 percolation-50% 0.55 →
-0.26 ms, 12 room grids 1.91 → 1.59 ms, serpentine corridors
-unchanged (2.42 → 2.53 ms at 63×63); total 37.44 → 27.61 ms
-(1.36×). The kit's 40-maze practice file: 10.79 → 8.85 ms.
-Correctness was checked against a plain BFS oracle on 2,016
-mazes (including 2×2, 2×120, 120×2, boxed-S/E, diagonal-only and
-walled-pocket edge cases) and on the kit's three public examples,
-all matching; two runs are byte-identical.
+In-process solve time (interleaved medians of 15 rounds) on
+synthetic batches, previous solver → this one: 12 perfect 63×63
+mazes 3.94 → 2.76 ms, 4 perfect 119×119 6.68 → 4.32 ms,
+12 braided 63×63 1.30 → 0.99 ms, 12 open 100×100 grids
+3.60 → 2.76 ms, 12 percolation-60% 2.21 → 1.87 ms,
+8 percolation-70% 2.25 → 1.69 ms, 49 mixed small mazes
+1.99 → 1.24 ms; total over 14 families 33.35 → 26.17 ms
+(1.27×). The kit's 40-maze practice file: 9.06 → 7.52 ms
+(1.20×). Correctness was checked against a plain BFS oracle on
+2,388 mazes (perfect, braided, open, cave, percolation at
+several densities, rooms, serpentine, lattice-disconnected,
+2×2 / 2×120 / 120×2 / 120×120 extremes, boxed-S/E and
+border-S/E edge cases) and on the kit's three public examples,
+all matching; two runs are byte-identical, and a read-only-repo
+run as uid 65534 exits 0 with 0644 output.
 
 ## Run
 
