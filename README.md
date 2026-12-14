@@ -11,94 +11,113 @@ writing `/output/<id>.out`.
 
 ## Approach
 
-Three exact bidirectional breadth-first searches share one meeting
-rule: the first expansion that steps onto a cell the other side's
-frontier holds ends the search with the sum of the two frontier
-depths. That sum is exact — had the meeting cell been reached by
-the other side at a shallower depth, that side's expansion of the
-shallower level would already have generated this side's frontier
-cell and met then — so no search needs distance arrays, and a side
-whose frontier runs dry proves the maze unreachable.
+Four exact engines share one meeting rule for the bidirectional
+searches: the first expansion that steps onto a cell the other
+side's frontier holds ends the search with the sum of the two
+frontier depths. That sum is exact — had the meeting cell been
+reached by the other side at a shallower depth, that side's
+expansion of the shallower level would already have generated
+this side's frontier cell and met then — so no search needs
+distance arrays, and a side whose frontier runs dry proves the
+maze unreachable.
 
-- **Bitset search** — Python big integers as bitsets (one bit per
-  wall-padded cell). A whole frontier expands with four shifts and
-  one AND against the side's unvisited mask, maintained
-  incrementally (`ua ^= nb`); the meeting test is against the other
-  side's frontier, which the argument above shows is exact. This is
-  the fastest engine whenever frontiers run broad: open grids,
-  caves, braided mazes, dense-wall mazes above the percolation
-  threshold, and most small mazes.
-- **Cell search** — BFS over a flat, wall-padded `bytearray`,
-  marking reached cells in place (1 = from S, 2 = from E). Each
-  side keeps its frontier as a list and the smaller frontier
-  expands next; a single-cell frontier walks its corridor inline
-  with no list work, so cost follows explored cells, not grid
-  size. It wins where frontiers stay thin: tree-shaped mazes,
-  serpentine corridors, and fragmented dense-wall mazes.
-- **Lattice search** — when the maze is lattice-structured (every
-  even/even cell a wall, every odd/odd cell open: perfect and
-  lightly braided mazes), the search runs on the lattice graph
-  instead: vertices are the odd/odd cells, edges cross one
-  corridor cell (weight 2 steps), and `S`/`E` on corridor cells
-  enter through their neighbouring vertices at base 1. Halving the
-  vertex count makes it the fastest engine on tree-shaped lattice
-  mazes. The structure check is exact, so non-lattice mazes never
-  take this path. Edge corridors are handled explicitly: an open
-  corridor cell on the grid's last row or column is a dead end,
-  not a vertex, and expansion tests the corridor cell before the
-  vertex beyond it, so border vertices never step outside the
-  padded grid.
+- **Lattice bitboard** — when the maze is lattice-structured
+  (every even/even cell a wall, every odd/odd cell open: perfect
+  and lightly braided mazes), the search runs on the dense
+  vertex graph: one bit per odd/odd vertex, horizontal and
+  vertical edge masks kept separately, so a frontier expands
+  with four shifts, four ANDs, and one AND against the side's
+  unvisited mask. Vertex steps weigh 2 cell steps; `S`/`E` on
+  corridor cells enter through their neighbouring vertices at
+  base 1, and a vertex on the grid's edge never steps outside
+  the vertex grid because the edge masks simply have no bit
+  there. Small vertex grids take this engine; large ones take a
+  vertex-stepping cell BFS over the same graph (expansion tests
+  the corridor cell before the vertex beyond it, so border
+  vertices never leave the padded grid).
+- **Bitboard** — Python big integers as bitsets over the
+  wall-padded cell grid. A whole frontier expands with four
+  shifts and one AND against the side's unvisited mask,
+  maintained incrementally (`ua ^= nb`); the meeting test is
+  against the other side's frontier. Fastest whenever frontiers
+  run broad: open grids, caves, braided mazes, dense-wall mazes
+  above the percolation threshold. A search whose frontiers are
+  still thin after 6 and 14 rounds abandons the maze to a flat
+  engine.
+- **Segment Dijkstra** — for near-tree mazes whose branch cells
+  are few: branch cells (open cells with both a horizontal and
+  a vertical open neighbour) become graph nodes, and corridor
+  runs between them are resolved with `bytes.find` scans instead
+  of cell-by-cell steps, so a 120-cell serpentine costs one
+  scan per turn. Dijkstra over the branch graph with exact
+  corridor lengths gives the same distances as cell BFS.
+- **Cell search** — bidirectional BFS over a flat, wall-padded
+  `bytearray`, marking reached cells in place (1 = from S,
+  2 = from E); the smaller frontier expands next, and a
+  single-cell frontier walks its corridor inline with no list
+  work. It covers sparse mazes (open density under 25%), small
+  mazes, and branchy corridor graphs the other engines decline;
+  a search whose frontiers grow broad abandons the maze to the
+  bitboard.
 
-The dispatcher reads the maze's shape off the bit mask (built once
-by a C-level translate plus a base-2 parse): open-cell count V and
-adjacency count E. Tree-like mazes (E below V + V/16) that pass
-the lattice check go to the lattice search; other mazes with
-E below V + V/32 go to the cell search; the rest go to the bitset
-search. The first engine then watches its own frontiers: a bitset
-search whose frontiers are still thin after six rounds abandons
-the maze to a fresh cell search, and a cell search whose
-frontiers grow broad abandons it to a fresh bitset search. A
-switch always restarts from `S`/`E` on pristine state — no
-frontier or visited set is ever handed between engines — so a
-misread shape costs a few rounds, never correctness. Mazes under
-100 cells skip the mask and go straight to the cell search.
+The dispatcher first tests lattice structure directly on the
+rows (C-level slices and `count`, no grid built); lattice mazes
+go to the lattice engines. Otherwise it builds the padded grid
+and bit mask once (a C-level translate plus a base-2 parse) and
+reads the shape off the mask: open-cell count V, adjacency
+count E, branch-cell count, open density. Tree-like mazes
+(E below V + V/32) with few branch cells go to segment
+Dijkstra, other tree-like or sparse mazes start with the cell
+search, and the rest go to the bitboard. Every switch restarts
+from `S`/`E` on pristine state — no frontier or visited set is
+handed between engines — so a misread shape costs a few rounds,
+never correctness. Mazes under 100 cells skip the mask and go
+straight to the cell search.
 
 Parsing is one `bytes.split()` over the whole file; the padded
 grid is built by a single `bytes.join`, and `S`/`E` come from
-C-speed `find`. All file I/O goes through the builtin `posix`
-module (no `os` import on the startup path); directories honour
-`MAKEFUN_INPUT_DIR` / `MAKEFUN_OUTPUT_DIR` with `/input` /
-`/output` fallbacks, and stdin / stdout when no input file
-exists. Output is written with mode 0644. The program is
-deterministic: no clocks or randomness.
+C-speed `find`. Startup is lean: all file I/O goes through the
+builtin `posix` module (no `os` or `sys` import on the file
+path), the input is read with 256 KB `posix.read` calls, and
+directories honour `MAKEFUN_INPUT_DIR` / `MAKEFUN_OUTPUT_DIR`
+with `/input` / `/output` fallbacks, plus stdin / stdout when
+no input file exists. Output is written with mode 0644. The
+program is deterministic: no clocks or randomness.
 
 ## Measured speed
 
-In-process solve time (interleaved medians of 15 rounds) on
-synthetic batches, previous solver → this one: 12 perfect 63×63
-mazes 3.94 → 2.76 ms, 4 perfect 119×119 6.68 → 4.32 ms,
-12 braided 63×63 1.30 → 0.99 ms, 12 open 100×100 grids
-3.60 → 2.76 ms, 12 percolation-60% 2.21 → 1.87 ms,
-8 percolation-70% 2.25 → 1.69 ms, 49 mixed small mazes
-1.99 → 1.24 ms; total over 14 families 33.35 → 26.17 ms
-(1.27×). The kit's 40-maze practice file: 9.06 → 7.52 ms
-(1.20×). Whole-process runs (interpreter start included,
-medians of 15 interleaved runs) on ~240,000-cell batches shaped
-like the hidden tests: perfect/braided 41.6 ms wall, serpentine
-74.2 ms, open grids 39.0 ms, dense random 39.8 ms, rooms
-35.3 ms, caves 36.8 ms, kit practice 40.8 ms — every batch far
-inside the 0.75 s per-test cap. Correctness was checked against
-a plain BFS oracle on 2,493 mazes (perfect, braided, open,
-cave, percolation at several densities, rooms, serpentine,
-corridor-branch, pockets, lattice mazes with `S`/`E` on every
-boundary and in open edge corridors at even and odd sizes,
-lattice-disconnected, 2×2 / 2×120 / 120×2 / 120×120 extremes,
-boxed-S/E, and an exhaustive 3×3 wall-pattern sweep), with each
-engine and each engine-switch path checked separately (350
-cell→bitset and 406 bitset→cell restarts exercised, 1,160
-lattice runs), and on the kit's three public examples, all
-matching; two runs are byte-identical, and a read-only-repo run
-as uid 65534 exits 0 with 0644 output.
+Profile of the previous solver on a mixed ~48,000-cell batch
+(whole process ~62 ms): interpreter startup ~27 ms, module
+compile ~5 ms, parse + mask + dispatch ~3 ms, engines the
+rest — with perfect-maze lattice searches and serpentine
+corridors the slowest families. This version attacks those:
+lattice mazes moved from per-cell vertex stepping to the dense
+vertex bitboard, and near-tree corridor mazes moved from
+level-by-level BFS to segment Dijkstra.
+
+In-process solve time (interleaved medians, previous solver →
+this one) on synthetic batches: 12 perfect 63×63 mazes
+4.17 → 3.27 ms, 12 serpentine 120×120 6.43 → 1.90 ms,
+8 rooms 100×100 0.82 → 0.77 ms, and parity (within 2%) on
+perfect 119×119, braided 63×63, open 100×100, caves, and
+percolation families; total over all families
+19.47 → 16.05 ms (1.21×). Whole-process wall clock
+(interpreter start included, interleaved medians): a
+288-maze ~192,000-cell mixed batch 117.3 → 105.7 ms (1.11×),
+a 72-maze batch 54.1 → 52.8 ms; startup on an empty batch is
+32.5 ms (the larger engine set costs ~2 ms more compile than
+the previous solver, repaid on any batch with lattice or
+corridor mazes). Correctness was checked against a plain BFS
+oracle on 2,680 mazes (perfect at several sizes including
+large lattice-cell cases, braided, open, cave, percolation,
+rooms, serpentine in both orientations with walled-off
+variants, thin trees, pockets, lattice mazes with `S`/`E` on
+every boundary and in open edge corridors at even and odd
+sizes, adjacent `S`/`E`, 2×2 / 2×120 / 120×2 / 120×120
+extremes, boxed-S/E, and an exhaustive 3×3 wall-pattern
+sweep), and on the kit's three public examples, all matching;
+two runs are byte-identical, and a read-only-repo run as
+uid 65534 exits 0 with 0644 output.
 
 ## Run
 
