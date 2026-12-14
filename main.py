@@ -121,10 +121,10 @@ def _scan_h(g, w, c, step):
     ke = 1 << 30
     for off in (-w, w):
         for ch in (46, 83):
-            x = g.rfind(ch, end + off, c + off)
+            x = g.rfind(ch, end + 1 + off, c + off)
             if x > 0 and (c + off) - x < kb:
                 kb = (c + off) - x
-        x = g.rfind(69, end + off, c + off)
+        x = g.rfind(69, end + 1 + off, c + off)
         if x > 0 and (c + off) - x < ke:
             ke = (c + off) - x
     return _resolve(kb, ke, c - fe if fe > 0 and fe == end else None)
@@ -160,10 +160,10 @@ def _scan_v(g, w, c, step):
     ke = 1 << 30
     for colb in (lc, rc):
         for ch in (46, 83):
-            x = colb.rfind(ch, end, p)
+            x = colb.rfind(ch, end + 1, p)
             if x > 0 and p - x < kb:
                 kb = p - x
-        x = colb.rfind(69, end, p)
+        x = colb.rfind(69, end + 1, p)
         if x > 0 and p - x < ke:
             ke = p - x
     return _resolve(kb, ke, p - fe if fe > 0 and fe == end else None)
@@ -467,31 +467,33 @@ def solve_batch(data):
 
 def main():
     in_dir = posix.environ.get(b"MAKEFUN_INPUT_DIR", b"/input").decode()
-    name = None
+    names = []
     try:
         for entry in posix.listdir(in_dir):
             if entry.endswith(".in"):
-                name = entry
-                break
+                names.append(entry)
     except OSError:
-        name = None
-    if name is not None:
-        fd = posix.open(in_dir + "/" + name, posix.O_RDONLY)
-        chunks = []
-        while True:
-            chunk = posix.read(fd, 262144)
-            if not chunk:
-                break
-            chunks.append(chunk)
-        posix.close(fd)
-        result = solve_batch(b"".join(chunks))
+        names = []
+    if names:
         out_dir = posix.environ.get(b"MAKEFUN_OUTPUT_DIR", b"/output").decode()
-        fd = posix.open(out_dir + "/" + name[:-3] + ".out", posix.O_WRONLY | posix.O_CREAT | posix.O_TRUNC, 0o644)
-        try:
-            posix.write(fd, result)
-            posix.fchmod(fd, 0o644)
-        finally:
+        for name in sorted(names):
+            fd = posix.open(in_dir + "/" + name, posix.O_RDONLY)
+            chunks = []
+            while True:
+                chunk = posix.read(fd, 262144)
+                if not chunk:
+                    break
+                chunks.append(chunk)
             posix.close(fd)
+            result = solve_batch(b"".join(chunks))
+            fd = posix.open(out_dir + "/" + name[:-3] + ".out", posix.O_WRONLY | posix.O_CREAT | posix.O_TRUNC, 0o644)
+            try:
+                view = memoryview(result)
+                while view:
+                    view = view[posix.write(fd, view):]
+                posix.fchmod(fd, 0o644)
+            finally:
+                posix.close(fd)
     else:
         import sys
         sys.stdout.buffer.write(solve_batch(sys.stdin.buffer.read()))
